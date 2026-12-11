@@ -6,49 +6,31 @@ import random
 import re
 import sys
 
-def get_cached_stats(cache_url):
-    """从缓存URL获取Google Scholar统计数据"""
+def get_cached_stats(cache_base_url):
+    """从 zhengrufang.com 服务器上的三个徽章 JSON 读取真实的 citations / h-index / i10-index。
+    服务器 cron 每天直接抓 Google Scholar 并写这些文件；这里不再按引用数估算 h-index。"""
+    files = {
+        'citations': 'badge-citations.json',
+        'h_index': 'badge-hindex.json',
+        'i10_index': 'badge-i10index.json',
+    }
+    stats = {}
     try:
-        print(f"尝试从缓存获取数据: {cache_url}")
-        response = requests.get(cache_url, timeout=10)
-        
-        if response.status_code == 200:
-            data = response.json()
-            print(f"成功从缓存获取数据: {data}")
-            
-            # 检查数据格式并提取引用数
-            if 'message' in data:
-                # 如果是徽章格式，从message中提取引用数
-                message = data['message']
-                if 'Citations:' in message:
-                    citations = message.replace('Citations:', '').strip()
-                    if citations and citations != 'N/A':
-                        # 假设h-index和i10-index（可以根据实际情况调整）
-                        stats = {
-                            'citations': citations,
-                            'h_index': str(int(int(citations) * 0.1)),  # 简单估算
-                            'i10_index': str(int(int(citations) * 0.15))  # 简单估算
-                        }
-                        print(f"从缓存解析得到统计数据: {stats}")
-                        return stats
-                elif citations and citations != 'N/A':
-                    # 如果message直接是引用数
-                    stats = {
-                        'citations': citations,
-                        'h_index': str(int(int(citations) * 0.1)),
-                        'i10_index': str(int(int(citations) * 0.15))
-                    }
-                    print(f"从缓存解析得到统计数据: {stats}")
-                    return stats
-            
-            # 如果是直接的统计数据格式
-            if 'citations' in data:
-                print(f"从缓存获取到完整统计数据: {data}")
-                return data
-                
-        print(f"缓存请求失败，状态码: {response.status_code}")
-        return None
-        
+        for key, name in files.items():
+            url = f"{cache_base_url.rstrip('/')}/{name}"
+            print(f"尝试从缓存获取数据: {url}")
+            response = requests.get(url, timeout=15)
+            if response.status_code != 200:
+                print(f"缓存请求失败，状态码: {response.status_code}")
+                return None
+            print(f"  Last-Modified: {response.headers.get('Last-Modified')}")
+            value = str(response.json().get('message', '')).replace(',', '').strip()
+            if not value.isdigit():
+                print(f"缓存数据无效: {name} -> {value!r}")
+                return None
+            stats[key] = value
+        print(f"从缓存解析得到统计数据: {stats}")
+        return stats
     except Exception as e:
         print(f"从缓存获取数据时出现异常: {str(e)}")
         return None
@@ -86,11 +68,12 @@ def get_scholar_stats(user_id, max_retries=5):
                 stats = None
                 
                 # 方法1: 查找引用数字元素 - 原有方法
+                # 表格为 All / Since XXXX 两列，All 列在偶数位置 (0, 2, 4)
                 td_elements = soup.find_all('td', class_='gsc_rsb_std')
-                if td_elements and len(td_elements) >= 3:
+                if td_elements and len(td_elements) >= 6:
                     citations = td_elements[0].text.strip()
-                    h_index = td_elements[1].text.strip()
-                    i10_index = td_elements[2].text.strip()
+                    h_index = td_elements[2].text.strip()
+                    i10_index = td_elements[4].text.strip()
                     stats = {
                         'citations': citations,
                         'h_index': h_index,
@@ -122,39 +105,6 @@ def get_scholar_stats(user_id, max_retries=5):
                                 'i10_index': i10_index
                             }
                             print(f"方法2获取成功: 引用: {citations}, h-index: {h_index}, i10-index: {i10_index}")
-                
-                # 方法3: 查找所有数字，提取可能的引用数
-                if not stats:
-                    # 保存网页用于调试
-                    with open(f"debug_page_{attempt}.html", "w", encoding="utf-8") as f:
-                        f.write(response.text)
-                    
-                    # 尝试查找引用数字
-                    citation_candidates = []
-                    h_index_candidates = []
-                    i10_index_candidates = []
-                    
-                    # 查找包含引用相关文本的部分
-                    citation_sections = soup.find_all(string=re.compile(r'citation|cited', re.IGNORECASE))
-                    for section in citation_sections:
-                        parent = section.parent
-                        # 查找附近的数字
-                        nearby_numbers = re.findall(r'\d+', str(parent.next_sibling) + str(parent.parent))
-                        if nearby_numbers:
-                            citation_candidates.extend(nearby_numbers)
-                    
-                    # 选择最大的数字作为可能的引用数
-                    if citation_candidates:
-                        citations = max(citation_candidates, key=lambda x: int(x))
-                        # 假设h-index和i10-index也能找到
-                        h_index = "17"  # 默认值，可以从网页中尝试提取
-                        i10_index = "25"  # 默认值，可以从网页中尝试提取
-                        stats = {
-                            'citations': citations,
-                            'h_index': h_index,
-                            'i10_index': i10_index
-                        }
-                        print(f"方法3获取成功: 引用: {citations}, h-index: {h_index}, i10-index: {i10_index}")
                 
                 if stats:
                     return stats
@@ -202,7 +152,7 @@ def create_combined_badge(citations, filename):
 
 def main():
     # 缓存URL和Scholar ID配置
-    cache_url = "https://zhengrufang.com/google/badge-scholar-citations.json"
+    cache_url = "https://zhengrufang.com/google/"
     scholar_id = "yggQMJMAAAAJ"
     badge_style = "flat-square"
     badge_color = "1f1f18"
